@@ -1,0 +1,53 @@
+# Autopost: YouTube ↔ Instagram
+
+Free, hands-off cross-posting. See `docs/PRD.md` (what and why) and `docs/ARCHITECTURE.md` (how).
+
+- New YouTube Short → Instagram Reel
+- Every new YouTube video → Instagram Story ("new video is live")
+- New Instagram Reel → YouTube Short
+
+> Status: code written but **not yet tested against live accounts**. Test with `DRY_RUN=1` first.
+
+## Files
+| File | Purpose |
+|------|---------|
+| `crosspost.py` | The back end (run every 15 min by GitHub Actions) |
+| `.github/workflows/crosspost.yml` | Schedule and secrets wiring |
+| `state.json` | What has been handled and recent activity |
+| `index.html` | Dashboard (GitHub Pages) |
+| `get_youtube_token.py` | One-time YouTube login helper |
+| `docs/` | PRD and architecture |
+
+## Setup (one time)
+### 1. Instagram
+1. Switch to a **Professional** account (Business or Creator) and link it to a Facebook Page.
+2. At developers.facebook.com create an app; add yourself as a tester.
+3. In Graph API Explorer, generate a user token with `instagram_basic`, `instagram_content_publish`, `pages_show_list`, `pages_read_engagement`; exchange it for a long-lived token.
+4. `GET /me/accounts` returns your Page and its **Page access token** (use this as `IG_ACCESS_TOKEN`; it does not expire when derived from a long-lived token).
+5. `GET /{page-id}?fields=instagram_business_account` gives your **`IG_USER_ID`**.
+
+### 2. YouTube
+1. At console.cloud.google.com create a project and enable **YouTube Data API v3**.
+2. Create an OAuth client of type **Desktop app**; download it as `client_secret.json` (keep it private).
+3. Set the consent screen to **In production**.
+4. Run `python get_youtube_token.py client_secret.json` and log in as the channel owner. It prints `YT_CLIENT_ID`, `YT_CLIENT_SECRET`, `YT_REFRESH_TOKEN`.
+5. Request Google's API compliance audit so uploads can be public (until then uploads are private).
+6. Find your `YT_CHANNEL_ID` (starts with `UC…`) in YouTube Studio → Settings → Channel → Advanced.
+
+### 3. GitHub
+1. Create a **public** repo and push this folder.
+2. Settings → Secrets and variables → Actions → add: `YT_CHANNEL_ID`, `YT_CLIENT_ID`, `YT_CLIENT_SECRET`, `YT_REFRESH_TOKEN`, `IG_ACCESS_TOKEN`, `IG_USER_ID` (optional: `YT_COOKIES`).
+3. Settings → Pages → deploy from branch `main`, root. Your dashboard appears at `https://USER.github.io/REPO/`.
+4. Actions tab → **crosspost** → Run workflow. The first run only records existing content.
+
+## Local testing
+```bash
+pip install -r requirements.txt
+# set YT_CHANNEL_ID, IG_ACCESS_TOKEN, IG_USER_ID (and DRY_RUN=1 to avoid posting)
+python crosspost.py
+python -m http.server 8000   # then open http://localhost:8000
+```
+ffmpeg must be installed locally for Story generation.
+
+## Never commit
+`client_secret*.json`, tokens, cookies. They belong in GitHub Secrets only.
