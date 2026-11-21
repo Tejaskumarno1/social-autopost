@@ -24,7 +24,7 @@ from pathlib import Path
 import requests
 
 STATE_FILE = Path(__file__).with_name("state.json")
-GRAPH = "https://graph.facebook.com/v21.0"
+GRAPH = f"https://graph.facebook.com/{os.environ.get('GRAPH_VERSION', 'v27.0')}"
 
 YT_CHANNEL_ID = os.environ.get("YT_CHANNEL_ID", "")
 IG_TOKEN = os.environ.get("IG_ACCESS_TOKEN", "")
