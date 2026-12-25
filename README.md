@@ -6,7 +6,7 @@ Free, hands-off cross-posting. See `docs/PRD.md` (what and why) and `docs/ARCHIT
 - Every new YouTube video → Instagram Story ("new video is live")
 - New Instagram Reel → YouTube Short
 
-> Status: code written but **not yet tested against live accounts**. Test with `DRY_RUN=1` first.
+> Status: code written but **not yet tested against live accounts**. Publishing is disabled by default. Test the connections in dry-run mode first.
 
 ## Files
 | File | Purpose |
@@ -38,12 +38,14 @@ Free, hands-off cross-posting. See `docs/PRD.md` (what and why) and `docs/ARCHIT
 1. Create a **public** repo and push this folder.
 2. Settings → Secrets and variables → Actions → add: `YT_CHANNEL_ID`, `YT_CLIENT_ID`, `YT_CLIENT_SECRET`, `YT_REFRESH_TOKEN`, `IG_ACCESS_TOKEN`, `IG_USER_ID` (optional: `YT_COOKIES`).
 3. Settings → Pages → deploy from branch `main`, root. Your dashboard appears at `https://USER.github.io/REPO/`.
-4. Actions tab → **crosspost** → Run workflow. The first run only records existing content.
+4. Actions tab → **crosspost** → Run workflow. Leave **dry_run** checked to validate YouTube OAuth and read both feeds without uploading or altering state.
+5. Only when you intentionally want this separate bot to publish, set the repository Actions variable `CROSSPOST_LIVE_ENABLED` to `true`. Scheduled runs then publish; a manual live run also requires clearing **dry_run**. The first live run records existing content without posting.
+6. Missing credentials are reported as a blocked workflow with their names (never values). A failed preflight cannot publish or alter state.
 
 ## Local testing
 ```bash
 pip install -r requirements.txt
-# set YT_CHANNEL_ID, IG_ACCESS_TOKEN, IG_USER_ID (and DRY_RUN=1 to avoid posting)
+# Set all six required credentials above. Dry run is the default; only DRY_RUN=0 enables local publishing.
 python crosspost.py
 python -m http.server 8000   # then open http://localhost:8000
 ```
@@ -51,3 +53,5 @@ ffmpeg must be installed locally for Story generation.
 
 ## Never commit
 `client_secret*.json`, tokens, cookies. They belong in GitHub Secrets only.
+
+**Paused by default:** scheduled jobs are skipped while the repository variable CROSSPOST_LIVE_ENABLED is unset or not exactly true. Missing Instagram secrets can be configured later. A manual dry run still validates the configuration and explicitly reports any missing names; it does not publish or update state. Do not enable live mode until both providers are verified and the owner approves automatic publishing.

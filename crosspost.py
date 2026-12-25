@@ -31,7 +31,7 @@ IG_TOKEN = os.environ.get("IG_ACCESS_TOKEN", "")
 IG_USER_ID = os.environ.get("IG_USER_ID", "")
 YT_PRIVACY = os.environ.get("YT_PRIVACY", "public")  # public | unlisted | private
 MAX_REEL_SECONDS = int(os.environ.get("MAX_REEL_SECONDS", "90"))
-DRY_RUN = os.environ.get("DRY_RUN") == "1"
+DRY_RUN = os.environ.get("DRY_RUN", "1") != "0"  # fail closed unless explicitly set to 0
 COOKIES = os.environ.get("YT_COOKIES_FILE", "")  # optional, helps yt-dlp on CI
 
 
@@ -50,6 +50,8 @@ def load_state():
 
 
 def save_state(state):
+    if DRY_RUN:
+        return  # previews must never consume queued items or initialize persisted state
     STATE_FILE.write_text(json.dumps(state, indent=2))
 
 
@@ -133,6 +135,8 @@ def yt_thumbnail(video_id, out_path):
 
 
 def yt_upload_short(path, caption):
+    if DRY_RUN:
+        raise RuntimeError("Publishing forbidden in dry-run mode")
     from google.oauth2.credentials import Credentials
     from googleapiclient.discovery import build
     from googleapiclient.http import MediaFileUpload
@@ -185,6 +189,8 @@ def ig_recent_media():
 
 def ig_publish_video(path, media_type, caption=""):
     """media_type: REELS or STORIES. Uses resumable upload, so no public host needed."""
+    if DRY_RUN:
+        raise RuntimeError("Publishing forbidden in dry-run mode")
     size = os.path.getsize(path)
     data = {"media_type": media_type, "upload_type": "resumable", "access_token": IG_TOKEN}
     if caption:
@@ -282,8 +288,8 @@ def youtube_to_instagram(state, tmp):
             log(f"  posted Story {sid}")
             record(state, "YouTube → Instagram", "Story", v["title"], sid, "ok")
         except Exception as e:  # keep going; one failure shouldn't block the rest
-            log(f"  FAILED: {e}")
-            record(state, "YouTube → Instagram", "Reel/Story", v["title"], v["id"], "failed", e)
+            log(f"  FAILED: {type(e).__name__}")
+            record(state, "YouTube → Instagram", "Reel/Story", v["title"], v["id"], "failed", type(e).__name__)
         save_state(state)
 
 
@@ -307,15 +313,39 @@ def instagram_to_youtube(state, tmp):
             log(f"  uploaded Short {yt_id} ({YT_PRIVACY})")
             record(state, "Instagram → YouTube", "Short", m.get("caption", "Reel"), yt_id, "ok")
         except Exception as e:
-            log(f"  FAILED: {e}")
-            record(state, "Instagram → YouTube", "Short", m.get("caption", "Reel"), m["id"], "failed", e)
+            log(f"  FAILED: {type(e).__name__}")
+            record(state, "Instagram → YouTube", "Short", m.get("caption", "Reel"), m["id"], "failed", type(e).__name__)
         save_state(state)
 
 
 def main():
-    missing = [k for k in ("YT_CHANNEL_ID", "IG_ACCESS_TOKEN", "IG_USER_ID") if not os.environ.get(k)]
+    required = (
+        "YT_CHANNEL_ID", "YT_CLIENT_ID", "YT_CLIENT_SECRET", "YT_REFRESH_TOKEN",
+        "IG_ACCESS_TOKEN", "IG_USER_ID",
+    )
+    missing = [key for key in required if not os.environ.get(key, "").strip()]
     if missing:
-        sys.exit(f"Missing env vars: {', '.join(missing)}")
+        sys.exit(f"BLOCKED: Missing required credentials: {', '.join(missing)}. "
+                 "No uploads or state changes performed.")
+    log("Mode: DRY RUN (no publishing or state changes)" if DRY_RUN else "Mode: LIVE")
+    if DRY_RUN:
+        # Check upload OAuth credentials without uploading anything. Never log
+        # OAuth error response bodies, URLs, or tokens.
+        try:
+            response = requests.post(
+                "https://oauth2.googleapis.com/token",
+                data={
+                    "grant_type": "refresh_token",
+                    "client_id": os.environ["YT_CLIENT_ID"],
+                    "client_secret": os.environ["YT_CLIENT_SECRET"],
+                    "refresh_token": os.environ["YT_REFRESH_TOKEN"],
+                },
+                timeout=30,
+            )
+            if not response.ok or not response.json().get("access_token"):
+                sys.exit("BLOCKED: YouTube OAuth refresh rejected. Reconnect YouTube.")
+        except (requests.RequestException, ValueError):
+            sys.exit("BLOCKED: YouTube OAuth refresh could not be verified.")
 
     state = load_state()
 
@@ -325,7 +355,7 @@ def main():
         state["initialized"] = True
         state["last_run"] = now_iso()
         save_state(state)
-        log(f"First run: recorded {len(state['yt_seen'])} YouTube videos and "
+        log(f"{'Dry run: would record' if DRY_RUN else 'First run: recorded'} {len(state['yt_seen'])} YouTube videos and "
             f"{len(state['ig_seen'])} Instagram posts. Nothing posted.")
         return
 
@@ -334,8 +364,12 @@ def main():
         instagram_to_youtube(state, tmp)
     state["last_run"] = now_iso()
     save_state(state)
-    log("Done.")
+    log("Dry run complete; no uploads or state changes." if DRY_RUN else "Done.")
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except requests.RequestException:
+        # Request exceptions can contain credential-bearing API URLs.
+        sys.exit("BLOCKED: Provider request failed. Check account connection and permissions.")

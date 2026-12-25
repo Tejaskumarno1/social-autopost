@@ -2,11 +2,16 @@ name: crosspost
 
 on:
   schedule:
-    - cron: "*/15 * * * *"   # every 15 minutes (GitHub may delay by a few minutes)
-  workflow_dispatch:         # lets you run it manually from the Actions tab
+    - cron: "*/15 * * * *"   # every 15 minutes (GitHub may delay)
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Validate connections without publishing or changing state"
+        type: boolean
+        default: true
 
 permissions:
-  contents: write            # needed to commit state.json
+  contents: write             # live runs only: needed to commit state.json
 
 concurrency:
   group: crosspost
@@ -14,9 +19,45 @@ concurrency:
 
 jobs:
   run:
+    # Scheduled crossposting stays paused until the owner explicitly enables it.
+    # Manual dispatch remains available to validate credentials in dry-run mode.
+    if: github.event_name == 'workflow_dispatch' || vars.CROSSPOST_LIVE_ENABLED == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    env:
+      YT_PRIVACY: public
+      # Live publishing requires a separate, explicit repository opt-in.
+      DRY_RUN: ${{ vars.CROSSPOST_LIVE_ENABLED == 'true' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.dry_run == false)) && '0' || '1' }}
     steps:
+      - name: Check configuration
+        env:
+          YT_CHANNEL_ID: ${{ secrets.YT_CHANNEL_ID }}
+          YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
+          YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
+          YT_REFRESH_TOKEN: ${{ secrets.YT_REFRESH_TOKEN }}
+          IG_ACCESS_TOKEN: ${{ secrets.IG_ACCESS_TOKEN }}
+          IG_USER_ID: ${{ secrets.IG_USER_ID }}
+        shell: bash
+        run: |
+          missing=()
+          for key in YT_CHANNEL_ID YT_CLIENT_ID YT_CLIENT_SECRET YT_REFRESH_TOKEN IG_ACCESS_TOKEN IG_USER_ID; do
+            value="${!key}"
+            if [[ -z "${value//[[:space:]]/}" ]]; then
+              missing+=("$key")
+            fi
+          done
+          if (( ${#missing[@]} )); then
+            msg="BLOCKED: Missing required GitHub Actions secrets: ${missing[*]}. No uploads or state changes performed."
+            echo "::error::$msg"
+            echo "$msg" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          if [[ "$DRY_RUN" == 1 ]]; then
+            echo "Dry run: publishing and state changes disabled." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Live publishing explicitly enabled." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
       - uses: actions/checkout@v4
 
       - uses: actions/setup-python@v5
@@ -27,15 +68,17 @@ jobs:
         run: pip install -r requirements.txt
 
       - name: Write optional YouTube cookies
+        if: env.DRY_RUN == '0'
         env:
           YT_COOKIES: ${{ secrets.YT_COOKIES }}
         run: |
           if [ -n "$YT_COOKIES" ]; then
-            echo "$YT_COOKIES" > "$RUNNER_TEMP/yt_cookies.txt"
+            umask 077
+            printf '%s' "$YT_COOKIES" > "$RUNNER_TEMP/yt_cookies.txt"
             echo "YT_COOKIES_FILE=$RUNNER_TEMP/yt_cookies.txt" >> "$GITHUB_ENV"
           fi
 
-      - name: Cross-post
+      - name: Cross-post or validate connections
         env:
           YT_CHANNEL_ID: ${{ secrets.YT_CHANNEL_ID }}
           YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
@@ -43,10 +86,10 @@ jobs:
           YT_REFRESH_TOKEN: ${{ secrets.YT_REFRESH_TOKEN }}
           IG_ACCESS_TOKEN: ${{ secrets.IG_ACCESS_TOKEN }}
           IG_USER_ID: ${{ secrets.IG_USER_ID }}
-          YT_PRIVACY: public
         run: python crosspost.py
 
       - name: Save state
+        if: env.DRY_RUN == '0'
         run: |
           if ! git diff --quiet state.json; then
             git config user.name "autopost-bot"
